@@ -7,11 +7,12 @@ third_party {
     type: HOMEPAGE
     value: "https://www.unicode.org/"
   }
-  url {
-    type: GIT
-    value: "https://github.com/unicode-org/cldr"
+  identifier {
+    type: "Git"
+    value: "https://github.com/unicode-org/cldr.git"
+    version: "acd6d88ae493633240e19a87a721076a8a75c310"
+    closest_version: "release-48"
   }
-  version: "48.0"
   last_upgrade_date { year: 2025 month: 12  day: 24 }
   license_type: NOTICE
 }
