@@ -1602,7 +1602,8 @@ For terms of use, see http://www.unicode.org/copyright.html
 			<mapZone other="America_Mountain" territory="001" type="America/Denver"/>
 			<mapZone other="America_Mountain" territory="CA" type="America/Edmonton"/>
 			<mapZone other="America_Pacific" territory="001" type="America/Los_Angeles"/>
-			<mapZone other="America_Pacific" territory="CA" type="America/Vancouver"/>
+			<!-- Android patch: move America/Vancouver to America_Mountain after 1 Nov 2026. -->
+			<!-- mapZone other="America_Pacific" territory="CA" type="America/Vancouver"/-->
 			<mapZone other="America_Pacific" territory="MX" type="America/Tijuana"/>
 			<mapZone other="Anadyr" territory="001" type="Asia/Anadyr"/>
 			<mapZone other="Apia" territory="001" type="Pacific/Apia"/>
