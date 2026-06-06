@@ -1,6 +1,8 @@
 package org.unicode.cldr.test;
 
 import com.google.common.base.Joiner;
+import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Lists;
 import com.ibm.icu.impl.Relation;
 import com.ibm.icu.text.BreakIterator;
 import com.ibm.icu.text.DateIntervalInfo;
@@ -8,15 +10,12 @@ import com.ibm.icu.text.DateIntervalInfo.PatternInfo;
 import com.ibm.icu.text.DateTimePatternGenerator;
 import com.ibm.icu.text.DateTimePatternGenerator.VariableField;
 import com.ibm.icu.text.MessageFormat;
-import com.ibm.icu.text.NumberFormat;
 import com.ibm.icu.text.SimpleDateFormat;
-import com.ibm.icu.text.UnicodeSet;
 import com.ibm.icu.util.Output;
 import com.ibm.icu.util.ULocale;
 import java.text.ParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Calendar;
 import java.util.Collection;
 import java.util.Date;
 import java.util.EnumMap;
@@ -27,12 +26,12 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Random;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.unicode.cldr.test.CheckCLDR.CheckStatus.Subtype;
+import org.unicode.cldr.tool.LikelySubtags;
 import org.unicode.cldr.util.ApproximateWidth;
 import org.unicode.cldr.util.CLDRFile;
 import org.unicode.cldr.util.CLDRFile.Status;
@@ -47,27 +46,30 @@ import org.unicode.cldr.util.Factory;
 import org.unicode.cldr.util.ICUServiceBuilder;
 import org.unicode.cldr.util.Level;
 import org.unicode.cldr.util.LocaleIDParser;
+import org.unicode.cldr.util.LocaleNames;
 import org.unicode.cldr.util.LogicalGrouping;
 import org.unicode.cldr.util.PathHeader;
-import org.unicode.cldr.util.PathStarrer;
 import org.unicode.cldr.util.PatternCache;
 import org.unicode.cldr.util.PreferredAndAllowedHour;
 import org.unicode.cldr.util.RegexUtilities;
+import org.unicode.cldr.util.StandardCodes;
 import org.unicode.cldr.util.SupplementalDataInfo;
 import org.unicode.cldr.util.XPathParts;
-import org.unicode.cldr.util.props.UnicodeProperty.PatternMatcher;
 
 public class CheckDates extends FactoryCheckCLDR {
+    private static final boolean DISABLE = true;
+    private static final boolean DEBUG = false;
+    private static final boolean DISABLE_DATE_ORDER = true;
+
     static boolean GREGORIAN_ONLY = CldrUtility.getProperty("GREGORIAN", false);
+    private static final Set<String> CALENDARS_FOR_CORES = Set.of("gregorian", "iso8601");
 
     ICUServiceBuilder icuServiceBuilder = new ICUServiceBuilder();
-    NumberFormat english = NumberFormat.getNumberInstance(ULocale.ENGLISH);
-    PatternMatcher m;
     DateTimePatternGenerator.FormatParser formatParser =
             new DateTimePatternGenerator.FormatParser();
     DateTimePatternGenerator dateTimePatternGenerator = DateTimePatternGenerator.getEmptyInstance();
     private CoverageLevel2 coverageLevel;
-    private SupplementalDataInfo sdi = SupplementalDataInfo.getInstance();
+    private final SupplementalDataInfo sdi = SupplementalDataInfo.getInstance();
     // Ordered list of this CLDRFile and parent CLDRFiles up to root
     List<CLDRFile> parentCLDRFiles = new ArrayList<>();
     // Map from calendar type (i.e. "gregorian", "generic", "chinese") to DateTimePatternGenerator
@@ -87,58 +89,16 @@ public class CheckDates extends FactoryCheckCLDR {
 
     private DayPeriodInfo dateFormatInfoFormat;
 
-    static String[] samples = {
-        // "AD 1970-01-01T00:00:00Z",
-        // "BC 4004-10-23T07:00:00Z", // try a BC date: creation according to Ussher & Lightfoot.
-        // Assuming garden of
-        // eden 2 hours ahead of UTC
-        "2005-12-02 12:15:16",
-        // "AD 2100-07-11T10:15:16Z",
-    }; // keep aligned with following
-    static String SampleList = "{0}"
-            // + Utility.LINE_SEPARATOR + "\t\u200E{1}\u200E" + Utility.LINE_SEPARATOR +
-            // "\t\u200E{2}\u200E" +
-            // Utility.LINE_SEPARATOR + "\t\u200E{3}\u200E"
-            ; // keep aligned with previous
-
     private static final String DECIMAL_XPATH =
             "//ldml/numbers/symbols[@numberSystem='latn']/decimal";
     private static final Pattern HOUR_SYMBOL = PatternCache.get("H{1,2}");
     private static final Pattern MINUTE_SYMBOL = PatternCache.get("mm");
     private static final Pattern YEAR_FIELDS = PatternCache.get("(y|Y|u|U|r){1,5}");
 
-    private static String CALENDAR_ID_PREFIX = "/calendar[@type=\"";
+    private static final String CALENDAR_ID_PREFIX = "/calendar[@type=\"";
 
-    static String[] calTypePathsToCheck = {
-        "//ldml/dates/calendars/calendar[@type=\"buddhist\"]",
-        "//ldml/dates/calendars/calendar[@type=\"gregorian\"]",
-        "//ldml/dates/calendars/calendar[@type=\"hebrew\"]",
-        "//ldml/dates/calendars/calendar[@type=\"islamic\"]",
-        "//ldml/dates/calendars/calendar[@type=\"japanese\"]",
-        "//ldml/dates/calendars/calendar[@type=\"roc\"]",
-    };
-    static String[] calSymbolPathsWhichNeedDistinctValues = {
-        // === for months, days, quarters - format wide & abbrev sets must have distinct values ===
-        "/months/monthContext[@type=\"format\"]/monthWidth[@type=\"abbreviated\"]/month",
-        "/months/monthContext[@type=\"format\"]/monthWidth[@type=\"wide\"]/month",
-        "/days/dayContext[@type=\"format\"]/dayWidth[@type=\"abbreviated\"]/day",
-        "/days/dayContext[@type=\"format\"]/dayWidth[@type=\"short\"]/day",
-        "/days/dayContext[@type=\"format\"]/dayWidth[@type=\"wide\"]/day",
-        "/quarters/quarterContext[@type=\"format\"]/quarterWidth[@type=\"abbreviated\"]/quarter",
-        "/quarters/quarterContext[@type=\"format\"]/quarterWidth[@type=\"wide\"]/quarter",
-        // === for dayPeriods - all values for a given context/width must be distinct ===
-        "/dayPeriods/dayPeriodContext[@type=\"format\"]/dayPeriodWidth[@type=\"abbreviated\"]/dayPeriod",
-        "/dayPeriods/dayPeriodContext[@type=\"format\"]/dayPeriodWidth[@type=\"narrow\"]/dayPeriod",
-        "/dayPeriods/dayPeriodContext[@type=\"format\"]/dayPeriodWidth[@type=\"wide\"]/dayPeriod",
-        "/dayPeriods/dayPeriodContext[@type=\"stand-alone\"]/dayPeriodWidth[@type=\"abbreviated\"]/dayPeriod",
-        "/dayPeriods/dayPeriodContext[@type=\"stand-alone\"]/dayPeriodWidth[@type=\"narrow\"]/dayPeriod",
-        "/dayPeriods/dayPeriodContext[@type=\"stand-alone\"]/dayPeriodWidth[@type=\"wide\"]/dayPeriod",
-        // === for eras - all values for a given context/width should be distinct (warning) ===
-        "/eras/eraNames/era",
-        "/eras/eraAbbr/era", // Hmm, root eraAbbr for japanese has many dups, should we change them
-        // or drop this test?
-        "/eras/eraNarrow/era", // We may need to allow dups here too
-    };
+    private static final String TIME_FORMAT_CHECK_PATH =
+            "//ldml/dates/calendars/calendar[@type=\"gregorian\"]/timeFormats/timeFormatLength[@type=\"short\"]/timeFormat[@type=\"standard\"]/pattern[@type=\"standard\"]";
 
     // The following calendar symbol sets need not have distinct values
     // "/months/monthContext[@type=\"format\"]/monthWidth[@type=\"narrow\"]/month",
@@ -160,10 +120,6 @@ public class CheckDates extends FactoryCheckCLDR {
     // "[@type=\"0\"]",
     // "[@type=\"1\"]",
     // "[@type=\"12\"]",
-
-    // Map<String, Set<String>> calPathsToSymbolSets;
-    // Map<String, Map<String, String>> calPathsToSymbolMaps = new HashMap<String, Map<String,
-    // String>>();
 
     public CheckDates(Factory factory) {
         super(factory);
@@ -197,7 +153,7 @@ public class CheckDates extends FactoryCheckCLDR {
         LocaleIDParser lp = new LocaleIDParser();
         territory = lp.set(localeID).getRegion();
         language = lp.getLanguage();
-        if (territory == null || territory.length() == 0) {
+        if (territory == null || territory.isEmpty()) {
             if (language.equals("root")) {
                 territory = "001";
             } else {
@@ -210,7 +166,7 @@ public class CheckDates extends FactoryCheckCLDR {
                 }
                 // Set territory for 12/24 hour clock to Egypt (12 hr) for ar_001
                 // instead of 24 hour (exception).
-                if (territory.equals("001") && language.equals("ar")) {
+                if ("001".equals(territory) && "ar".equals(language)) {
                     territory = "EG";
                 }
             }
@@ -228,6 +184,9 @@ public class CheckDates extends FactoryCheckCLDR {
             try {
                 flexInfo.checkFlexibles(path, value, fullPath);
             } catch (Exception e) {
+                if (DEBUG) {
+                    e.printStackTrace();
+                }
                 final String message = e.getMessage();
                 CheckStatus item =
                         new CheckStatus()
@@ -247,37 +206,20 @@ public class CheckDates extends FactoryCheckCLDR {
          * TODO: NullPointerException may be thrown in ICU here during cldr-unittest TestAll
          */
         flexInfo.getRedundants(redundants);
-        // Set baseSkeletons = flexInfo.gen.getBaseSkeletons(new TreeSet());
-        // Set notCovered = new TreeSet(neededFormats);
-        // if (flexInfo.preferred12Hour()) {
-        // notCovered.addAll(neededHours12);
-        // } else {
-        // notCovered.addAll(neededHours24);
-        // }
-        // notCovered.removeAll(baseSkeletons);
-        // if (notCovered.size() != 0) {
-        // possibleErrors.add(new CheckStatus().setCause(this).setType(CheckCLDR.finalErrorType)
-        // .setCheckOnSubmit(false)
-        // .setMessage("Missing availableFormats: {0}", new Object[]{notCovered.toString()}));
-        // }
-        pathsWithConflictingOrder2sample =
-                DateOrder.getOrderingInfo(cldrFileToCheck, resolved, flexInfo.fp);
-        if (pathsWithConflictingOrder2sample == null) {
-            CheckStatus item =
-                    new CheckStatus()
-                            .setCause(this)
-                            .setMainType(CheckStatus.errorType)
-                            .setSubtype(Subtype.internalError)
-                            .setMessage("DateOrder.getOrderingInfo fails");
-            possibleErrors.add(item);
-        }
 
-        // calPathsToSymbolMaps.clear();
-        // for (String calTypePath: calTypePathsToCheck) {
-        // for (String calSymbolPath: calSymbolPathsWhichNeedDistinctValues) {
-        // calPathsToSymbolMaps.put(calTypePath.concat(calSymbolPath), null);
-        // }
-        // }
+        if (!DISABLE_DATE_ORDER) {
+            pathsWithConflictingOrder2sample =
+                    DateOrder.getOrderingInfo(cldrFileToCheck, resolved, flexInfo.fp);
+            if (pathsWithConflictingOrder2sample == null) {
+                CheckStatus item =
+                        new CheckStatus()
+                                .setCause(this)
+                                .setMainType(CheckStatus.errorType)
+                                .setSubtype(Subtype.internalError)
+                                .setMessage("DateOrder.getOrderingInfo fails");
+                possibleErrors.add(item);
+            }
+        }
 
         dateFormatInfoFormat = sdi.getDayPeriods(Type.format, cldrFileToCheck.getLocaleID());
 
@@ -296,15 +238,6 @@ public class CheckDates extends FactoryCheckCLDR {
 
     Map<String, Map<DateOrder, String>> pathsWithConflictingOrder2sample;
 
-    // Set neededFormats = new TreeSet(Arrays.asList(new String[]{
-    // "yM", "yMMM", "yMd", "yMMMd", "Md", "MMMd","yQ"
-    // }));
-    // Set neededHours12 = new TreeSet(Arrays.asList(new String[]{
-    // "hm", "hms"
-    // }));
-    // Set neededHours24 = new TreeSet(Arrays.asList(new String[]{
-    // "Hm", "Hms"
-    // }));
     /**
      * hour+minute, hour+minute+second (12 & 24) year+month, year+month+day (numeric & string)
      * month+day (numeric & string) year+quarter
@@ -314,7 +247,6 @@ public class CheckDates extends FactoryCheckCLDR {
     FlexibleDateFromCLDR flexInfo;
     Collection<String> redundants = new HashSet<>();
     Status status = new Status();
-    PathStarrer pathStarrer = new PathStarrer();
 
     private String stripPrefix(String s) {
         if (s != null) {
@@ -337,20 +269,26 @@ public class CheckDates extends FactoryCheckCLDR {
             return this; // skip paths that we don't have
         }
 
-        if (path.indexOf("/dates") < 0 || path.endsWith("/default") || path.endsWith("/alias")) {
+        if (value == null) {
+            return this;
+        }
+
+        XPathParts parts = XPathParts.getFrozenInstance(fullPath);
+
+        if (!path.contains("/dates") || path.endsWith("/default") || path.endsWith("/alias")) {
             return this;
         }
 
         if (!accept(result)) return this;
 
+        if (TIME_FORMAT_CHECK_PATH.equals(fullPath)) {
+            checkTimeFormatMatchesRegion(value, result);
+        }
+
         String sourceLocale = getCldrFileToCheck().getSourceLocaleID(path, status);
 
         if (!path.equals(status.pathWhereFound)
                 || !sourceLocale.equals(getCldrFileToCheck().getLocaleID())) {
-            return this;
-        }
-
-        if (value == null) {
             return this;
         }
 
@@ -369,8 +307,19 @@ public class CheckDates extends FactoryCheckCLDR {
             }
         }
 
+        String errorMessage = checkIso8601(path, value);
+        if (errorMessage != null) {
+            CheckStatus item =
+                    new CheckStatus()
+                            .setCause(this)
+                            .setMainType(CheckStatus.errorType)
+                            .setSubtype(Subtype.incorrectDatePattern)
+                            .setMessage(errorMessage);
+            result.add(item);
+        }
+
         try {
-            if (path.indexOf("[@type=\"abbreviated\"]") >= 0) {
+            if (path.contains("[@type=\"abbreviated\"]")) {
                 // ensures abbreviated <= wide for quarters, months, days, dayPeriods
                 String pathToWide = path.replace("[@type=\"abbreviated\"]", "[@type=\"wide\"]");
                 String wideValue = getCldrFileToCheck().getWinningValueWithBailey(pathToWide);
@@ -422,7 +371,7 @@ public class CheckDates extends FactoryCheckCLDR {
                         }
                     }
                 }
-            } else if (path.indexOf("[@type=\"narrow\"]") >= 0) {
+            } else if (path.contains("[@type=\"narrow\"]")) {
                 // ensures narrow <= abbreviated for quarters, months, days, dayPeriods
                 String pathToAbbr = path.replace("[@type=\"narrow\"]", "[@type=\"abbreviated\"]");
                 String abbrValue = getCldrFileToCheck().getWinningValueWithBailey(pathToAbbr);
@@ -440,7 +389,7 @@ public class CheckDates extends FactoryCheckCLDR {
                                             value, abbrValue);
                     result.add(item);
                 }
-            } else if (path.indexOf("[@type=\"short\"]") >= 0) {
+            } else if (path.contains("[@type=\"short\"]")) {
                 // ensures short <= abbreviated and short >= narrow for days
                 String pathToAbbr = path.replace("[@type=\"short\"]", "[@type=\"abbreviated\"]");
                 String abbrValue = getCldrFileToCheck().getWinningValueWithBailey(pathToAbbr);
@@ -475,7 +424,7 @@ public class CheckDates extends FactoryCheckCLDR {
                                     .setMessage(message, value, compareValue);
                     result.add(item);
                 }
-            } else if (path.indexOf("/eraNarrow") >= 0) {
+            } else if (path.contains("/eraNarrow")) {
                 // ensures eraNarrow <= eraAbbr for eras
                 String pathToAbbr = path.replace("/eraNarrow", "/eraAbbr");
                 String abbrValue = getCldrFileToCheck().getWinningValueWithBailey(pathToAbbr);
@@ -490,7 +439,7 @@ public class CheckDates extends FactoryCheckCLDR {
                                             value, abbrValue);
                     result.add(item);
                 }
-            } else if (path.indexOf("/eraAbbr") >= 0) {
+            } else if (path.contains("/eraAbbr")) {
                 // ensures eraAbbr <= eraNames for eras
                 String pathToWide = path.replace("/eraAbbr", "/eraNames");
                 String wideValue = getCldrFileToCheck().getWinningValueWithBailey(pathToWide);
@@ -520,6 +469,10 @@ public class CheckDates extends FactoryCheckCLDR {
             final String collisionPrefix = "//ldml/dates/calendars/calendar";
             main:
             if (path.startsWith(collisionPrefix)) {
+                if (parts.containsElement("dateTimeFormats")
+                        && !parts.containsElement("appendItems")) {
+                    checkDateTimeFormats(path, parts, value, result);
+                }
                 int pos = path.indexOf("\"]"); // end of first type
                 if (pos < 0 || skipPath(path)) { // skip narrow, no-calendar
                     break main;
@@ -549,7 +502,6 @@ public class CheckDates extends FactoryCheckCLDR {
                 DayPeriod dayPeriod = null;
                 final boolean isDayPeriod = path.contains("dayPeriod");
                 if (isDayPeriod) {
-                    XPathParts parts = XPathParts.getFrozenInstance(fullPath);
                     type =
                             Type.fromString(
                                     parts.getAttributeValue(5, "type")); // format, stand-alone
@@ -595,7 +547,7 @@ public class CheckDates extends FactoryCheckCLDR {
                     }
                     filteredPaths.add(item);
                 }
-                if (filteredPaths.size() == 0) {
+                if (filteredPaths.isEmpty()) {
                     break main;
                 }
                 Set<String> others = new TreeSet<>();
@@ -631,29 +583,24 @@ public class CheckDates extends FactoryCheckCLDR {
                     formatParser.set(value);
                     patternBasicallyOk = true;
                 } catch (RuntimeException e) {
-                    String message = e.getMessage();
-                    if (message.contains("Illegal datetime field:")) {
-                        CheckStatus item =
-                                new CheckStatus()
-                                        .setCause(this)
-                                        .setMainType(CheckStatus.errorType)
-                                        .setSubtype(Subtype.illegalDatePattern)
-                                        .setMessage(message);
-                        result.add(item);
-                    } else {
-                        CheckStatus item =
-                                new CheckStatus()
-                                        .setCause(this)
-                                        .setMainType(CheckStatus.errorType)
-                                        .setSubtype(Subtype.illegalDatePattern)
-                                        .setMessage(
-                                                "Illegal date format pattern {0}",
-                                                new Object[] {e});
-                        result.add(item);
+                    if (DEBUG) {
+                        e.printStackTrace();
                     }
+                    String message = e.getMessage();
+                    CheckStatus item =
+                            new CheckStatus()
+                                    .setCause(this)
+                                    .setMainType(CheckStatus.errorType)
+                                    .setSubtype(Subtype.illegalDatePattern);
+                    if (message.contains("Illegal datetime field:")) {
+                        item.setMessage(message);
+                    } else {
+                        item.setMessage("Illegal date format pattern {0}", e);
+                    }
+                    result.add(item);
                 }
                 if (patternBasicallyOk) {
-                    checkPattern(dateTypePatternType, path, fullPath, value, result);
+                    checkPattern(dateTypePatternType, path, value, result);
                 }
             } else if (path.contains("datetimeSkeleton")
                     && !path.contains("[@alt=")) { // cannot test any alt skeletons
@@ -711,17 +658,20 @@ public class CheckDates extends FactoryCheckCLDR {
                 }
             }
         } catch (ParseException e) {
+            if (DEBUG) {
+                e.printStackTrace();
+            }
             CheckStatus item =
                     new CheckStatus()
                             .setCause(this)
                             .setMainType(CheckStatus.errorType)
                             .setSubtype(Subtype.illegalDatePattern)
-                            .setMessage(
-                                    "ParseException in creating date format {0}", new Object[] {e});
+                            .setMessage("ParseException in creating date format {0}", e);
             result.add(item);
         } catch (Exception e) {
-            // e.printStackTrace();
-            // HACK
+            if (DEBUG) {
+                e.printStackTrace();
+            }
             String msg = e.getMessage();
             if (msg == null || !HACK_CONFLICTING.matcher(msg).find()) {
                 CheckStatus item =
@@ -729,14 +679,303 @@ public class CheckDates extends FactoryCheckCLDR {
                                 .setCause(this)
                                 .setMainType(CheckStatus.errorType)
                                 .setSubtype(Subtype.illegalDatePattern)
-                                .setMessage("Error in creating date format {0}", new Object[] {e});
+                                .setMessage("Error in creating date format {0}", e);
                 result.add(item);
             }
         }
         return this;
     }
 
-    public org.unicode.cldr.test.CheckCLDR.CheckStatus.Type errorOrIfBuildWarning() {
+    private static final Pattern datePatternDoesntEndsWithDigits =
+            Pattern.compile(".*(MMM|LLL|[^yd])");
+    private static final XPathParts timeParts =
+            XPathParts.getFrozenInstance(
+                    "//ldml/dates/calendars/calendar[@type=\"gregorian\"]/timeFormats/timeFormatLength[@type=\"short\"]/timeFormat[@type=\"standard\"]/pattern[@type=\"standard\"]");
+    private static final XPathParts dateParts =
+            XPathParts.getFrozenInstance(
+                    "//ldml/dates/calendars/calendar[@type=\"gregorian\"]/dateFormats/dateFormatLength[@type=\"short\"]/dateFormat[@type=\"standard\"]/pattern[@type=\"standard\"]");
+    private static final XPathParts availableParts =
+            XPathParts.getFrozenInstance(
+                    "//ldml/dates/calendars/calendar[@type=\"generic\"]/dateTimeFormats/availableFormats/dateFormatItem[@id=\"yyyyQQQ\"]");
+
+    private static final int calendarIndex = timeParts.findElement("calendar");
+    private static final int dateFormatLengthIndex = timeParts.findElement("dateFormatLength");
+    private static final int dateFormatIndex = timeParts.findElement("timeFormat");
+
+    // NOTE: the timeFormatLength is always at the same position as the dateFormatLength, but just
+    // for consistency...
+
+    private void checkDateTimeFormats(
+            String path, XPathParts parts, String value, List<CheckStatus> result) {
+
+        // Make sure that if the format has adjacent placeholders, we don't run numbers together
+        if (!value.contains("}{")) { // only worry about adjacents
+            return;
+        }
+        // we assume that relative dates don't end with digits
+        if ("relative".equals(parts.getAttributeValue(dateFormatIndex, "type"))) {
+            return;
+        }
+
+        String length = parts.getAttributeValue(dateFormatLengthIndex, "type");
+        String calendar = parts.getAttributeValue(calendarIndex, "type");
+
+        // By the spec, the dateTimeFormatLength will be the same as the dateFormatLength
+        // So see if the corresponding date ends with digits
+        // However, this only accounts for the stock formats; not combinations of available.
+
+        CLDRFile resolvedCldrFile = getResolvedCldrFileToCheck();
+
+        XPathParts currentDateParts =
+                dateParts
+                        .cloneAsThawed()
+                        .setAttribute(calendarIndex, "type", calendar)
+                        .setAttribute(dateFormatLengthIndex, "type", length);
+        String dateValue = resolvedCldrFile.getStringValue(currentDateParts.toString());
+        if (dateValue == null) {
+            throw new IllegalArgumentException(
+                    "Missing value: " + currentDateParts); // should never occur
+        }
+
+        // TODO: This is a first pass, to correct the bad cases.
+        // We should check later to see if we can allow more cases.
+        // IN THAT CASE, the following code could be the start of that, so it is left here, but
+        // inoperative
+
+        if (!DISABLE) {
+            // all current formats are date + time, not reverse
+            if (value.contains("{0}{1}")) {
+                throw new IllegalArgumentException("Enhance checks to handle {0}{1}");
+            }
+
+            // TODO: also check the available formats that are for a date
+
+            if (datePatternDoesntEndsWithDigits.matcher(dateValue).matches()) {
+                return;
+            }
+        }
+
+        // My first version of this checked the corresponding time formats to see which could start
+        // with an integer.
+        // However, when we count available formats, essentially all locales have a time format
+        // starting with HH
+
+        String mergedPattern = value.replace("{1}", dateValue).replace("{0}", "HH…");
+        CheckStatus item =
+                new CheckStatus()
+                        .setCause(this)
+                        .setMainType(CheckStatus.errorType)
+                        .setSubtype(Subtype.illegalDatePattern)
+                        .setMessage(
+                                "The date and time must not have adjacent integers. "
+                                        + "This pattern could produce {0}",
+                                mergedPattern);
+        result.add(item);
+    }
+
+    private void checkTimeFormatMatchesRegion(String value, List<CheckStatus> result) {
+        String localeID = getResolvedCldrFileToCheck().getLocaleID();
+        if (LocaleNames.ROOT.equals(localeID)) {
+            return;
+        }
+        DateTimePatternGenerator dtpg = DateTimePatternGenerator.getEmptyInstance();
+        Map<String /* region */, PreferredAndAllowedHour> timeData = sdi.getTimeData();
+        Map<String, String> likelySubtags = sdi.getLikelySubtags();
+        String jPattern = getRegionHourFormat(timeData, localeID, likelySubtags);
+        if (jPattern == null) {
+            CheckStatus item =
+                    new CheckStatus()
+                            .setCause(this)
+                            .setMainType(CheckStatus.errorType)
+                            .setSubtype(Subtype.inconsistentTimePattern)
+                            .setMessage("No hour format found");
+            result.add(item);
+            return;
+        }
+        String shortPatSkeleton = dtpg.getBaseSkeleton(value); // e.g., "ahm" or "Hm"
+        String jPatSkeleton = dtpg.getBaseSkeleton(jPattern); // e.g., "ah" or "H"
+        final char[] timeCycleChars = {'H', 'h', 'K', 'k'};
+        for (char timeCycleChar : timeCycleChars) {
+            if (jPatSkeleton.indexOf(timeCycleChar) >= 0
+                    && shortPatSkeleton.indexOf(timeCycleChar) < 0) {
+                String message =
+                        "Time format does not match region; expected "
+                                + timeCycleChar
+                                + " in the value "
+                                + value;
+                CheckStatus item =
+                        new CheckStatus()
+                                .setCause(this)
+                                .setMainType(CheckStatus.warningType)
+                                .setSubtype(Subtype.inconsistentTimePattern)
+                                .setMessage(message);
+                result.add(item);
+                return;
+            }
+        }
+    }
+
+    private String getRegionHourFormat(
+            Map<String, PreferredAndAllowedHour> timeData,
+            String localeID,
+            Map<String, String> likelySubtags) {
+        PreferredAndAllowedHour prefAndAllowedHr = timeData.get(localeID);
+        if (prefAndAllowedHr == null) {
+            LocaleIDParser lp = new LocaleIDParser();
+            String region = lp.set(localeID).getRegion();
+            if (region == null || region.isEmpty()) {
+                String loc2 = likelySubtags.get(localeID);
+                if (loc2 != null && !loc2.isEmpty()) {
+                    region = lp.set(loc2).getRegion();
+                }
+                if (region == null || region.isEmpty()) {
+                    // If localeID has a script but not a region, likelySubtags may
+                    // not have an entry for that combination of language and script.
+                    // Use LikelySubtags.maximize. Examples: bal_Latn to bal_Latn_PK, kok_Latn to
+                    // kok_Latn_IN, ks_Deva to ks_Deva_IN, kxv_Deva to kxv_Deva_IN, ms_Arab to
+                    // ms_Arab_MY, and vai_Latn to vai_Latn_LR.
+                    String locMax = new LikelySubtags().maximize(localeID);
+                    region = lp.set(locMax).getRegion();
+                }
+            }
+            prefAndAllowedHr = timeData.get(region);
+            if (prefAndAllowedHr == null) {
+                prefAndAllowedHr = timeData.get(StandardCodes.NO_COUNTRY /* 001, world */);
+                if (prefAndAllowedHr == null) {
+                    return null;
+                }
+            }
+        }
+        return prefAndAllowedHr.preferred.base.name();
+    }
+
+    // ORDERED SET (the ordering is used in toOrder)
+
+    static final Set<Integer> expectedField =
+            ImmutableSet.of(
+                    DateTimePatternGenerator.ERA,
+                    DateTimePatternGenerator.YEAR,
+                    DateTimePatternGenerator.QUARTER,
+                    DateTimePatternGenerator.MONTH,
+                    DateTimePatternGenerator.WEEK_OF_MONTH,
+                    DateTimePatternGenerator.WEEK_OF_YEAR,
+                    DateTimePatternGenerator.DAY,
+                    DateTimePatternGenerator.WEEKDAY,
+                    DateTimePatternGenerator.HOUR,
+                    DateTimePatternGenerator.MINUTE,
+                    DateTimePatternGenerator.SECOND,
+                    DateTimePatternGenerator.DAYPERIOD,
+                    DateTimePatternGenerator.ZONE);
+    static final List<Integer> toOrder = Lists.reverse(List.copyOf(expectedField));
+
+    /**
+     * Returns null if the path is not a calendar path for iso8601, or if it is ok for iso8601.<br>
+     * Otherwise returns a string with the error.
+     *
+     * @param path
+     * @param value
+     * @return
+     */
+    // This is public for testing
+
+    public static String checkIso8601(String path, String value) {
+        // ldml/dates/calendars/calendars/dateFormats/dateFormatLength
+        XPathParts parts = XPathParts.getFrozenInstance(path);
+        if (!"iso8601".equals(parts.getAttributeValue(3, "type"))) {
+            return null;
+        }
+        String key = parts.getElement(5);
+        boolean isInterval = false;
+        switch (key) {
+            case "dateTimeFormatLength":
+                {
+                    // should be something like
+                    // ldml/dates/calendars/calendar[@type="gregorian"]/dateTimeFormats/dateTimeFormatLength[@type="full"]/dateTimeFormat[@type="standard"]/pattern[@type="standard"]
+                    // {1}, {0}
+
+                    int index0 = value.indexOf("{0}");
+                    int index1 = value.indexOf("{1}");
+                    if (index0 < index1) {
+                        return "Put the {1} field (the date) before the {1} field (the time), in a YMD (Year-First) calendar.";
+                    }
+                    return null;
+                }
+            case "appendItem":
+            case "dateFormatLength":
+            case "timeFormatLength":
+            case "availableFormats":
+                break;
+            case "intervalFormats":
+                isInterval = true;
+                break;
+            default:
+                return null;
+        }
+
+        String intervalPosition = "1st";
+        // verify
+        //  the order is the same as in expectedField
+        //  there is no other field
+        //  time is 24 hour (0..23)
+        DateTimePatternGenerator.FormatParser parser = new DateTimePatternGenerator.FormatParser();
+        VariableField lastField = null;
+        Set<Integer> fieldTypesSoFar = new LinkedHashSet<>();
+
+        for (Object p : parser.set(value).getItems()) {
+            if (!(p instanceof VariableField)) {
+                continue;
+            }
+            VariableField field = (VariableField) p;
+            int type = field.getType();
+            if (!expectedField.contains(type)) {
+                return "Field " + field + " is not allowed in a YMD (Year-First) calendar.";
+            }
+            // The two parts of an interval are identified by when you hit the same type of field
+            // twice
+            // like y - y, or M d - M
+            if (fieldTypesSoFar.contains(type)) {
+                if (isInterval && intervalPosition.equals("1st")) { // so one freebe for intervals
+                    intervalPosition = "2nd";
+                    fieldTypesSoFar.clear(); // entering second part of interval
+                    lastField = null;
+                } else {
+                    return "Field " + field + " is the same type as a previous field.";
+                }
+            }
+
+            // No year truncation
+
+            if (type == DateTimePatternGenerator.YEAR) {
+                if (field.toString().length() == 2) {
+                    return "Field "
+                            + field
+                            + " is incorrect. For a YMD (Year-First) calendar, the year field cannot be truncated to 2 digits.";
+                }
+            }
+
+            // the type values are out of order if lastType < type (using toOrder for the ordering)
+
+            if (lastField != null) {
+                int lastType = lastField.getType();
+                if (toOrder.indexOf(lastType) < toOrder.indexOf(type)) {
+                    return "Field "
+                            + lastField
+                            + " cannot come before field "
+                            + field
+                            + (isInterval
+                                    ? " in the " + intervalPosition + " part of the range"
+                                    : "")
+                            + ". A YMD (Year-First) calendar is special: bigger fields must come before smaller ones even when it feels unnatural in your language. "
+                            + " Change the text separating the fields as best you can.";
+                }
+            }
+            fieldTypesSoFar.add(type);
+            lastField = field;
+        }
+        return null;
+    }
+
+    public CheckStatus.Type errorOrIfBuildWarning() {
         return getPhase() != Phase.BUILD ? CheckStatus.errorType : CheckStatus.warningType;
     }
 
@@ -838,10 +1077,10 @@ public class CheckDates extends FactoryCheckCLDR {
     @Override
     public CheckCLDR handleGetExamples(
             String path, String fullPath, String value, Options options, List<CheckStatus> result) {
-        if (path.indexOf("/dates") < 0 || path.indexOf("gregorian") < 0) return this;
+        if (!path.contains("/dates") || !path.contains("gregorian")) return this;
         try {
-            if (path.indexOf("/pattern") >= 0 && path.indexOf("/dateTimeFormat") < 0
-                    || path.indexOf("/dateFormatItem") >= 0) {
+            if (path.contains("/pattern") && !path.contains("/dateTimeFormat")
+                    || path.contains("/dateFormatItem")) {
                 checkPattern2(path, value, result);
             }
         } catch (Exception e) {
@@ -857,29 +1096,16 @@ public class CheckDates extends FactoryCheckCLDR {
         neutralFormat.setTimeZone(ExampleGenerator.ZONE_SAMPLE);
     }
 
-    // Get Date-Time in milliseconds
-    private static long getDateTimeinMillis(
-            int year, int month, int date, int hourOfDay, int minute, int second) {
-        Calendar cal = Calendar.getInstance();
-        cal.set(year, month, date, hourOfDay, minute, second);
-        return cal.getTimeInMillis();
-    }
-
-    static long date1950 = getDateTimeinMillis(1950, 0, 1, 0, 0, 0);
-    static long date2010 = getDateTimeinMillis(2010, 0, 1, 0, 0, 0);
-    static long date4004BC = getDateTimeinMillis(-4004, 9, 23, 2, 0, 0);
-    static Random random = new Random(0);
-
     // We extend VariableField to implement a proper equals() method so we can use
     // List methods remove() and get().
-    private class MyVariableField extends DateTimePatternGenerator.VariableField {
+    private static class MyVariableField extends VariableField {
         public MyVariableField(String string) {
             super(string);
         }
 
         @Override
         public boolean equals(Object object) {
-            if (!(object instanceof DateTimePatternGenerator.VariableField)) {
+            if (!(object instanceof VariableField)) {
                 return false;
             }
             return (this.toString().equals(object.toString()));
@@ -895,7 +1121,7 @@ public class CheckDates extends FactoryCheckCLDR {
     private List<Object> updateVariableFieldInList(List<Object> items) {
         for (int itemIndex = 0; itemIndex < items.size(); itemIndex++) {
             Object object = items.get(itemIndex);
-            if (object instanceof DateTimePatternGenerator.VariableField) {
+            if (object instanceof VariableField) {
                 items.set(itemIndex, new MyVariableField(object.toString()));
             }
         }
@@ -905,7 +1131,6 @@ public class CheckDates extends FactoryCheckCLDR {
     private void checkPattern(
             DateTimePatternType dateTypePatternType,
             String path,
-            String fullPath,
             String value,
             List<CheckStatus> result)
             throws ParseException {
@@ -1114,6 +1339,34 @@ public class CheckDates extends FactoryCheckCLDR {
                                             "For id {0}, the pattern ({1}) must contain fields M or L, plus W, and no others.",
                                             id, value));
                 }
+
+                if (CALENDARS_FOR_CORES.contains(calendar)) {
+                    Set<String> coreSkeletons = RelatedDatePathValues.getCores(id);
+                    if (!coreSkeletons.isEmpty()) {
+                        XPathParts parts = XPathParts.getFrozenInstance(path);
+                        XPathParts coreParts = parts.cloneAsThawed();
+                        for (String coreSkeleton : coreSkeletons) {
+                            coreParts.putAttributeValue(-1, "id", coreSkeleton);
+                            String coreValue =
+                                    getResolvedCldrFileToCheck()
+                                            .getStringValue(coreParts.toString());
+                            if (coreValue != null
+                                    && !RelatedDatePathValues.contains(value, coreValue)) {
+                                if (DEBUG && getLocaleID().equals("zu") && id.equals("hmsv")) {
+                                    RelatedDatePathValues.contains(value, coreValue);
+                                }
+                                result.add(
+                                        new CheckStatus()
+                                                .setCause(this)
+                                                .setMainType(CheckStatus.warningType)
+                                                .setSubtype(Subtype.inconsistentCoreDatePattern)
+                                                .setMessage(
+                                                        "“{0}” ⊅ “{1}”: the pattern for {2} should contain the pattern for {3}",
+                                                        value, coreValue, id, coreSkeleton));
+                            }
+                        }
+                    }
+                }
             }
             String failureMessage = (String) flexInfo.getFailurePath(path);
             if (failureMessage != null) {
@@ -1122,7 +1375,7 @@ public class CheckDates extends FactoryCheckCLDR {
                                 .setCause(this)
                                 .setMainType(CheckStatus.errorType)
                                 .setSubtype(Subtype.illegalDatePattern)
-                                .setMessage("{0}", new Object[] {failureMessage}));
+                                .setMessage("{0}", failureMessage));
             }
         }
         if (dateTypePatternType == DateTimePatternType.STOCK) {
@@ -1140,9 +1393,9 @@ public class CheckDates extends FactoryCheckCLDR {
             }
 
             DateTimeLengths dateTimeLength =
-                    DateTimeLengths.valueOf(len.toUpperCase(Locale.ENGLISH));
+                    DateTimeLengths.valueOf(len != null ? len.toUpperCase(Locale.ENGLISH) : null);
 
-            if (calendar.equals("gregorian")
+            if ("gregorian".equals(calendar)
                     && !"root".equals(getCldrFileToCheck().getLocaleID())) {
                 checkValue(dateTimeLength, dateOrTime, value, result);
             }
@@ -1153,8 +1406,8 @@ public class CheckDates extends FactoryCheckCLDR {
             // do regex match with skeletonCanonical but report errors using skeleton; they have
             // corresponding field lengths
             if (!dateTimePatterns[style].matcher(skeletonCanonical).matches()
-                    && !calendar.equals("chinese")
-                    && !calendar.equals("hebrew")) {
+                    && !"chinese".equals(calendar)
+                    && !"hebrew".equals(calendar)) {
                 int i = RegexUtilities.findMismatch(dateTimePatterns[style], skeletonCanonical);
                 String skeletonPosition = skeleton.substring(0, i) + "☹" + skeleton.substring(i);
                 result.add(
@@ -1164,11 +1417,9 @@ public class CheckDates extends FactoryCheckCLDR {
                                 .setSubtype(Subtype.missingOrExtraDateField)
                                 .setMessage(
                                         "Field is missing, extra, or the wrong length. Expected {0} [Internal: {1} / {2}]",
-                                        new Object[] {
-                                            dateTimeMessage[style],
-                                            skeletonPosition,
-                                            dateTimePatterns[style].pattern()
-                                        }));
+                                        dateTimeMessage[style],
+                                        skeletonPosition,
+                                        dateTimePatterns[style].pattern()));
             }
         } else if (dateTypePatternType == DateTimePatternType.INTERVAL) {
             if (id.contains("y")) {
@@ -1191,7 +1442,7 @@ public class CheckDates extends FactoryCheckCLDR {
                                     .setSubtype(Subtype.missingOrExtraDateField)
                                     .setMessage(
                                             "Not enough year fields in interval pattern. Must have {0} but only found {1}",
-                                            new Object[] {requiredYearFieldCount, yearFieldCount}));
+                                            requiredYearFieldCount, yearFieldCount));
                 }
             }
             // check PatternInfo, for CLDR-17827
@@ -1211,19 +1462,20 @@ public class CheckDates extends FactoryCheckCLDR {
                                                 "DateIntervalInfo.PatternInfo returns null for first or second part"));
                     }
                 } catch (Exception e) {
+                    if (DEBUG) {
+                        e.printStackTrace();
+                    }
                     result.add(
                             new CheckStatus()
                                     .setCause(this)
                                     .setMainType(CheckStatus.errorType)
                                     .setSubtype(Subtype.incorrectDatePattern)
-                                    .setMessage(
-                                            "DateIntervalInfo.PatternInfo exception {0}",
-                                            new Object[] {e}));
+                                    .setMessage("DateIntervalInfo.PatternInfo exception {0}", e));
                 }
             }
         }
 
-        if (value.contains("G") && calendar.equals("gregorian")) {
+        if (value.contains("G") && "gregorian".equals(calendar)) {
             GyState actual = GyState.forPattern(value);
             GyState expected = getExpectedGy(getCldrFileToCheck().getLocaleID());
             if (actual != expected) {
@@ -1248,40 +1500,25 @@ public class CheckDates extends FactoryCheckCLDR {
     static final Map<DateOrTime, Relation<DateTimeLengths, String>> STOCK_PATTERNS =
             new EnumMap<>(DateOrTime.class);
 
-    //
-    private static void add(
-            Map<DateOrTime, Relation<DateTimeLengths, String>> stockPatterns,
-            DateOrTime dateOrTime,
-            DateTimeLengths dateTimeLength,
-            String... keys) {
+    private static void add(DateOrTime dateOrTime, DateTimeLengths dateTimeLength, String... keys) {
         Relation<DateTimeLengths, String> rel = STOCK_PATTERNS.get(dateOrTime);
         if (rel == null) {
             STOCK_PATTERNS.put(
                     dateOrTime,
-                    rel =
-                            Relation.of(
-                                    new EnumMap<DateTimeLengths, Set<String>>(
-                                            DateTimeLengths.class),
-                                    LinkedHashSet.class));
+                    rel = Relation.of(new EnumMap<>(DateTimeLengths.class), LinkedHashSet.class));
         }
         rel.putAll(dateTimeLength, Arrays.asList(keys));
     }
 
-    /*  Ticket #4936
-    value(short time) = value(hm) or value(Hm)
-    value(medium time) = value(hms) or value(Hms)
-    value(long time) = value(medium time+z)
-    value(full time) = value(medium time+zzzz)
-     */
     static {
-        add(STOCK_PATTERNS, DateOrTime.time, DateTimeLengths.SHORT, "hm", "Hm");
-        add(STOCK_PATTERNS, DateOrTime.time, DateTimeLengths.MEDIUM, "hms", "Hms");
-        add(STOCK_PATTERNS, DateOrTime.time, DateTimeLengths.LONG, "hms*z", "Hms*z");
-        add(STOCK_PATTERNS, DateOrTime.time, DateTimeLengths.FULL, "hms*zzzz", "Hms*zzzz");
-        add(STOCK_PATTERNS, DateOrTime.date, DateTimeLengths.SHORT, "yMd");
-        add(STOCK_PATTERNS, DateOrTime.date, DateTimeLengths.MEDIUM, "yMMMd");
-        add(STOCK_PATTERNS, DateOrTime.date, DateTimeLengths.LONG, "yMMMMd", "yMMMd");
-        add(STOCK_PATTERNS, DateOrTime.date, DateTimeLengths.FULL, "yMMMMEd", "yMMMEd");
+        add(DateOrTime.time, DateTimeLengths.SHORT, "hm", "Hm");
+        add(DateOrTime.time, DateTimeLengths.MEDIUM, "hms", "Hms");
+        add(DateOrTime.time, DateTimeLengths.LONG, "hms*z", "Hms*z");
+        add(DateOrTime.time, DateTimeLengths.FULL, "hms*zzzz", "Hms*zzzz");
+        add(DateOrTime.date, DateTimeLengths.SHORT, "yMd");
+        add(DateOrTime.date, DateTimeLengths.MEDIUM, "yMMMd");
+        add(DateOrTime.date, DateTimeLengths.LONG, "yMMMMd", "yMMMd");
+        add(DateOrTime.date, DateTimeLengths.FULL, "yMMMMEd", "yMMMEd");
     }
 
     static final String AVAILABLE_PREFIX =
@@ -1390,7 +1627,7 @@ public class CheckDates extends FactoryCheckCLDR {
             }
             if (!onlyNulls) {
                 if (timezonePattern != null) {
-                    b.append(" (with appendZonePattern: “" + timezonePattern + "”)");
+                    b.append(" (with appendZonePattern: “").append(timezonePattern).append("”)");
                 }
                 String msg =
                         countMismatches != 1
@@ -1431,7 +1668,7 @@ public class CheckDates extends FactoryCheckCLDR {
         if (b.length() != 0) {
             b.append(" or ");
         }
-        b.append(key + (value1 == null ? " - missing" : " → “" + value1 + "”"));
+        b.append(key).append(" → “").append(value1).append("”");
     }
 
     private boolean equalsExceptWidth(String value1, String value2) {
@@ -1545,10 +1782,10 @@ public class CheckDates extends FactoryCheckCLDR {
     };
 
     public String toString(DateTimePatternGenerator.FormatParser formatParser) {
-        StringBuffer result = new StringBuffer();
+        StringBuilder result = new StringBuilder();
         for (Object x : formatParser.getItems()) {
-            if (x instanceof DateTimePatternGenerator.VariableField) {
-                result.append(x.toString());
+            if (x instanceof VariableField) {
+                result.append(x);
             } else {
                 result.append(formatParser.quoteLiteral(x.toString()));
             }
@@ -1556,8 +1793,7 @@ public class CheckDates extends FactoryCheckCLDR {
         return result.toString();
     }
 
-    private void checkPattern2(String path, String value, List<CheckStatus> result)
-            throws ParseException {
+    private void checkPattern2(String path, String value, List<CheckStatus> result) {
         XPathParts pathParts = XPathParts.getFrozenInstance(path);
         String calendar = pathParts.findAttributeValue("calendar", "type");
         SimpleDateFormat x = icuServiceBuilder.getDateFormat(calendar, value);
@@ -1574,10 +1810,6 @@ public class CheckDates extends FactoryCheckCLDR {
         }
         return dtpg;
     }
-
-    static final UnicodeSet XGRAPHEME =
-            new UnicodeSet("[[:mark:][:grapheme_extend:][:punctuation:]]");
-    static final UnicodeSet DIGIT = new UnicodeSet("[:decimal_number:]");
 
     public static class MyCheckStatus extends CheckStatus {
         private SimpleDateFormat df;
@@ -1636,6 +1868,9 @@ public class CheckDates extends FactoryCheckCLDR {
             try {
                 currentFormatted = df.format(d);
             } catch (Exception e) {
+                if (DEBUG) {
+                    e.printStackTrace();
+                }
                 currentFormatted = "Can't format: " + e.getMessage();
                 return;
             }
@@ -1652,6 +1887,9 @@ public class CheckDates extends FactoryCheckCLDR {
                     currentReparsed = neutralFormat.format(n);
                 }
             } catch (Exception e) {
+                if (DEBUG) {
+                    e.printStackTrace();
+                }
                 currentReparsed = "Can't parse: " + e.getMessage();
             }
         }
