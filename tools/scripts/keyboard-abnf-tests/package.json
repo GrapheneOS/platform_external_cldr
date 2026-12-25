@@ -11,8 +11,8 @@
   "description": "Tests for the keyboard ABNF",
   "private": true,
   "dependencies": {
-    "abnf": "^4.3.1",
+    "abnf": "^5.0.5",
     "fast-xml-parser": "^5.0.9",
-    "peggy": "^4.2.0"
+    "peggy": "^5.1.1"
   }
 }
